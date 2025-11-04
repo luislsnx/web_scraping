@@ -1,0 +1,20 @@
+[project]
+name = "letterboxd-scraping"
+version = "0.1.0"
+description = "Web scraper para la página de IMDB como parte de la práctica 1 de la asignatura de Tipología y ciclo de vida de los datos."
+authors = [
+    {name = "Isabel Rodriguez Valle",email = "irvalle@uoc.edu"}, {name = "Luis Larbec Sanchez",email = "llarbec@uoc.edu"}
+]
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "beautifulsoup4 (>=4.14.2,<5.0.0)",
+    "selenium (>=4.38.0,<5.0.0)"
+]
+
+[tool.poetry]
+packages = [{include = "letterboxd_scraping", from = "src"}]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"

@@ -1,0 +1,19 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environments
+.venv/
+env/
+venv/
+
+# Poetry directories
+.poetry/
+
+# Build artifacts
+dist/
+build/
+
+# Envs
+.env

@@ -1,0 +1,6 @@
+# Web scraping dependencies
+beautifulsoup4==4.12.3
+selenium==4.26.1
+
+# Optional: faster HTML parsing
+lxml==5.3.0
