@@ -1,5 +1,5 @@
 [project]
-name = "letterboxd-scraping"
+name = "letterboxd_scraping"
 version = "0.1.0"
 description = "Web scraper para la página de IMDB como parte de la práctica 1 de la asignatura de Tipología y ciclo de vida de los datos."
 authors = [

@@ -14,14 +14,17 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, NoSuchElementException
 
-# =========================
-# Config & generic helpers
-# =========================
 
-FILM_HREF_RE = re.compile(r"^/film/[^/]+/?$")  # pattern for /film/<slug>/
+# Regex to identify film links like /film/the-thing/
+FILM_HREF_RE = re.compile(r"^/film/[^/]+/?$")
 
 def build_driver(user_agent: str, headful: bool) -> webdriver.Chrome:
-    """Create a Chrome WebDriver with user-agent and headless/headful mode."""
+    """
+    Create and return a Chrome WebDriver.
+    - Sets headless/headful mode.
+    - Adds a custom User-Agent (good scraping etiquette).
+    - Fixes a reasonable window size for consistent DOM rendering.
+    """
     opts = Options()
     if not headful:
         opts.add_argument("--headless=new")
@@ -32,18 +35,25 @@ def build_driver(user_agent: str, headful: bool) -> webdriver.Chrome:
     return webdriver.Chrome(options=opts)
 
 def wait_dom_ready(driver, timeout=25):
-    """Wait until the page is fully loaded (document.readyState == 'complete')."""
+    """
+    Wait until the page reports 'document.readyState == complete'.
+    """
     WebDriverWait(driver, timeout).until(
         lambda d: d.execute_script("return document.readyState") == "complete"
     )
 
 def polite_delay(base_delay: float):
-    """Polite delay between requests (good scraping etiquette)."""
+    """
+    Pause between requests to avoid hammering the server.
+    """
     if base_delay and base_delay > 0:
         time.sleep(base_delay)
 
 def accept_cookies_if_any(driver):
-    """Best-effort cookie consent dismissal. Ignore failures gracefully."""
+    """
+    Best-effort attempt to accept a cookie/consent banner if it appears.
+    We try several common selectors and ignore failures gracefully.
+    """
     for by, sel in [
         (By.CSS_SELECTOR, "button#onetrust-accept-btn-handler"),
         (By.CSS_SELECTOR, "button[aria-label*='Accept' i]"),
@@ -56,46 +66,54 @@ def accept_cookies_if_any(driver):
             break
 
 def normalize_list_url(u: str) -> str:
-    """Ensure a public list URL (remove trailing /edit, strip trailing slashes)."""
+    """
+    Ensure a public list URL by removing trailing '/edit' and extra slashes.
+    """
     return re.sub(r"/edit/?$", "/", u.rstrip("/"))
 
 def list_detail_url(u: str) -> str:
-    """Return the /detail/ view for a list."""
+    """
+    Produce the '/detail/' variant of a list URL (denser layout with all items).
+    """
     base = normalize_list_url(u)
     return base + "/detail/"
 
-# =========================
-# Title & year normalization
-# =========================
 
 def clean_title_and_year(raw: str):
     """
-    Normalize anchor text:
-    - Remove trailing helper phrases (e.g., 'Watch this film?').
-    - Extract '(YYYY)' if present.
+    Normalize the movie title string:
+    - Remove helper phrases like 'Watch this film?' (as some anchors include them).
+    - Extract a '(YYYY)' suffix if present.
     Returns (title, year_or_None).
     """
     if not raw:
         return None, None
+    # Remove 'Watch this film?' noise (case-insensitive)
     txt = re.sub(r"\bWatch this film\?\b", "", raw, flags=re.I).strip()
+    # Normalize whitespace
     txt = re.sub(r"\s+", " ", txt).strip()
+    # Capture optional year at the end: 'Title (1999)'
     m = re.match(r"^(.*?)(?:\s*\((\d{4})\))?$", txt)
     title = m.group(1).strip() if m else txt
     year = m.group(2) if m else None
     return title, year
 
-# =========================
-# Login
-# =========================
 
 def login(driver, username: str, password: str, delay: float):
-    """Log into Letterboxd using given credentials (simple, works for standard form)."""
+    """
+    Log into Letterboxd:
+    - Open sign-in page
+    - Fill username/password
+    - Click submit and wait for some navigation/URL change
+    If it times out, continue as guest (public lists only).
+    """
     polite_delay(delay)
     driver.get("https://letterboxd.com/sign-in/")
     wait_dom_ready(driver)
     accept_cookies_if_any(driver)
 
     try:
+        # Fill username and password fields
         user_field = WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.NAME, "username")))
         user_field.clear()
         user_field.send_keys(username)
@@ -104,27 +122,30 @@ def login(driver, username: str, password: str, delay: float):
         pwd_field.clear()
         pwd_field.send_keys(password)
 
+        # Click the form submit button
         sign_in_btn = WebDriverWait(driver, 10).until(
             EC.element_to_be_clickable((By.CSS_SELECTOR, "button[type='submit'], button.button.-action"))
         )
         sign_in_btn.click()
 
+        # Basic confirmation (URL contains 'letterboxd.com')
         WebDriverWait(driver, 15).until(EC.url_contains("letterboxd.com"))
         print("✅ Logged in successfully!")
     except TimeoutException:
+        # If login fails/times out, proceed without throwing to keep scraping public data
         print("⚠️ Login form not found or timed out. Proceeding as guest (public lists only).")
 
-# =========================
-# Scraping steps
-# =========================
-
 def discover_lists(driver, username: str, delay: float):
-    """Open /<username>/lists/ and collect available list titles + URLs."""
+    """
+    Open '/{username}/lists/' and parse available lists.
+    Returns a list of dicts: {'title', 'url'}.
+    """
     polite_delay(delay)
     driver.get(f"https://letterboxd.com/{username}/lists/")
     wait_dom_ready(driver)
     accept_cookies_if_any(driver)
 
+    # Parse page and extract list h2 headers with anchor tags
     soup = BeautifulSoup(driver.page_source, "html.parser")
     lists = []
     for h2 in soup.find_all("h2", class_="name prettify"):
@@ -138,8 +159,11 @@ def discover_lists(driver, username: str, delay: float):
 
 def anchors_to_films(html: str):
     """
-    Extract movies from ANY view by scanning all anchors to /film/<slug>/.
-    Returns list of dicts: {'title','url','year_guess'} (year from '(YYYY)' if present).
+    From any page layout:
+    - Scan every <a href="...">.
+    - Keep those matching /film/<slug>/.
+    - Build clean records with 'title', 'url', and an optional 'year_guess'.
+    We prefer aria-label for clean titles; otherwise strip inner <span> noise.
     """
     soup = BeautifulSoup(html, "html.parser")
     films = []
@@ -149,28 +173,26 @@ def anchors_to_films(html: str):
         if FILM_HREF_RE.match(href):
             url = urljoin("https://letterboxd.com", href)
 
-            # --- CLEAN TITLE SAFELY ---
+            # Try aria-label first (often clean and direct)
             raw = None
-
-            # Prefer aria-label (cleanest)
             if a.has_attr("aria-label"):
                 raw = a["aria-label"]
             else:
-                # Remove inner spans like <span>Watch this film?</span>
+                # Remove noisy spans inside anchors (e.g., 'Watch this film?')
                 for span in a.select("span"):
                     span.decompose()
-                # Then get remaining visible text
+                # Then get the remaining text content
                 raw = a.get_text(strip=True)
 
-            # Fallbacks: use 'title' attribute or slug if still empty
+            # Fallbacks if still empty: use title attr or slug as a last resort
             if not raw:
                 raw = a.get("title") or href.split("/film/")[-1].replace("-", " ").strip()
 
-            # Clean up and extract year
+            # Normalize title and optionally extract '(YYYY)'
             title, year_guess = clean_title_and_year(raw)
             films.append({"title": title, "url": url, "year_guess": year_guess})
 
-    # Deduplicate by URL preserving order
+    # Deduplicate by URL (preserve first occurrence order)
     seen, out = set(), []
     for f in films:
         if f["url"] in seen:
@@ -181,49 +203,60 @@ def anchors_to_films(html: str):
 
 def collect_movies_from_list(driver, list_title: str, list_url: str, delay: float):
     """
-    Visit a list in /detail/ first, fall back to normal view if needed,
-    return unique movies [{'title','url','year_guess'}].
+    Collect all movies from a single list:
+    - Try '/detail/' view first (usually contains all items).
+    - Fallback to the normal list view if needed.
+    - Follow pagination (a.next / a.next-page) until exhausted.
+    - Deduplicate results across pages.
+    Returns: [{'title','url','year_guess'}, ...]
     """
     collected = []
 
+    # Try detail view first, then normal view
     for target in [list_detail_url(list_url), normalize_list_url(list_url)]:
         polite_delay(delay)
         driver.get(target)
         wait_dom_ready(driver)
         accept_cookies_if_any(driver)
 
+        # Wait briefly until at least one film anchor is present (best effort)
         with suppress(Exception):
             WebDriverWait(driver, 10).until(
                 lambda d: len(d.find_elements(By.CSS_SELECTOR, "a[href^='/film/']")) > 0
             )
 
+        # Parse current page films
         page_movies = anchors_to_films(driver.page_source)
         if page_movies:
             collected.extend(page_movies)
 
-        # Try pagination if available
+        # Try to follow pagination (if present)
         while True:
             try:
                 next_btn = driver.find_element(By.CSS_SELECTOR, "a.next, a.next-page")
+                # Stop if next is disabled
                 if "disabled" in (next_btn.get_attribute("class") or ""):
                     break
                 before = driver.current_url
                 polite_delay(delay)
                 next_btn.click()
+                # Wait until the previous button reference becomes stale (page changed)
                 with suppress(Exception):
                     WebDriverWait(driver, 10).until(EC.staleness_of(next_btn))
                 after = driver.current_url
                 if after == before:
                     break
+                # Collect movies in the new page
                 page_movies = anchors_to_films(driver.page_source)
                 collected.extend(page_movies)
             except (NoSuchElementException, TimeoutException):
                 break
 
+        # If we found anything in this view, no need to try the fallback
         if collected:
-            break  # stop after first successful view
+            break
 
-    # Deduplicate across pages
+    # Final per-list deduplication by URL
     seen, unique = set(), []
     for m in collected:
         if m["url"] in seen:
@@ -235,12 +268,17 @@ def collect_movies_from_list(driver, list_title: str, list_url: str, delay: floa
     return unique
 
 def enrich_movie(driver, movie_url: str, delay: float):
-    """Visit movie page and extract year & average rating (if available)."""
+    """
+    Visit a movie page and extract:
+    - 'year' (from common selectors)
+    - 'avg_rating' (visible text or meta 'content' if present)
+    """
     polite_delay(delay)
     driver.get(movie_url)
     wait_dom_ready(driver)
     soup = BeautifulSoup(driver.page_source, "html.parser")
 
+    # Try a few likely selectors for year and rating
     year = soup.select_one("a[href*='/films/year/'], .releaseyear, .releasedate a")
     rating = soup.select_one("[data-average-rating], .average-rating, span.average_rating")
 
@@ -253,10 +291,8 @@ def enrich_movie(driver, movie_url: str, delay: float):
         ),
     }
 
-# =========================
-# Output (CSV + license)
-# =========================
 
+# License snippets for the dataset (code has its own LICENSE file)
 CC_BY_4 = (
     "Dataset License: CC BY 4.0 (Creative Commons Attribution 4.0 International)\n"
     "You are free to share and adapt with attribution.\n"
@@ -269,17 +305,25 @@ ODC_BY = (
 )
 
 def write_dataset_csv(rows, out_path: str):
-    """Write the dataset to CSV (UTF-8)."""
+    """
+    Write the final dataset to a CSV file with UTF-8 encoding.
+    Creates the parent folder if it does not exist.
+    """
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
+        # Header row
         w.writerow(["list_title", "film_title", "film_year", "film_url", "avg_rating"])
+        # Data rows
         for r in rows:
             w.writerow([r["list_title"], r["film_title"], r["film_year"], r["film_url"], r["avg_rating"]])
     print(f"💾 CSV saved: {out_path}")
 
 def write_dataset_license(out_dir: str, license_code: str):
-    """Create a DATASET_LICENSE.txt with the chosen license note."""
+    """
+    Create DATASET_LICENSE.txt next to the CSV, with the chosen license note
+    (CC BY 4.0 by default, or ODC-By if requested).
+    """
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "DATASET_LICENSE.txt")
     text = CC_BY_4 if license_code.lower() == "cc-by-4.0" else ODC_BY
@@ -292,6 +336,12 @@ def write_dataset_license(out_dir: str, license_code: str):
 # =========================
 
 def main():
+    """
+    CLI entrypoint:
+    - Parse arguments (credentials, output, delays, UA, headful/headless, dataset license).
+    - Run login → list discovery → movie collection → enrichment → CSV + license.
+    - Always quit the driver in a finally block.
+    """
     parser = argparse.ArgumentParser(description="Letterboxd scraper (login, etiquette, modular, licensed).")
     parser.add_argument("--username", required=True, help="Letterboxd username.")
     parser.add_argument("--password", required=True, help="Letterboxd password.")
@@ -304,17 +354,18 @@ def main():
                         help="Dataset license note to write next to the CSV.")
     args = parser.parse_args()
 
+    # Build a configured Chrome driver
     driver = build_driver(args.user_agent, args.headful)
 
     try:
-        # 1) Login
+        # 1) Login with provided credentials
         login(driver, args.username, args.password, args.delay)
 
-        # 2) Discover lists
+        # 2) Discover all lists for the account
         lists = discover_lists(driver, args.username, args.delay)
         print(f"Lists found: {len(lists)}")
 
-        # 3) Collect movies (dedup globally by URL)
+        # 3) Collect movies across all lists with global deduplication by URL
         all_movies, global_seen = [], set()
         for lst in lists:
             per_list = collect_movies_from_list(driver, lst["title"], lst["url"], args.delay)
@@ -331,11 +382,12 @@ def main():
 
         print(f"\nTotal unique movies: {len(all_movies)}")
 
-        # 4) Enrich with per-movie details and build final rows
+        # 4) Enrich each movie with details from its page,
+        #    prefer extracted page year; fall back to parsed '(YYYY)' from title
         final_rows = []
         for m in all_movies:
             info = enrich_movie(driver, m["url"], args.delay)
-            final_year = info["year"] or m.get("year_guess")  # prefer page year; fallback to parsed
+            final_year = info["year"] or m.get("year_guess")
             final_rows.append({
                 "list_title": m["list_title"],
                 "film_title": m["title"],
@@ -344,12 +396,13 @@ def main():
                 "avg_rating": info["avg_rating"],
             })
 
-        # 5) Save CSV + dataset license note
+        # 5) Persist dataset and dataset license
         write_dataset_csv(final_rows, args.out)
         write_dataset_license(os.path.dirname(args.out), args.license)
 
         print("\n✅ Done! Dataset ready for Zenodo.")
     finally:
+        # Ensure the browser is closed even if an error occurs
         driver.quit()
 
 if __name__ == "__main__":
